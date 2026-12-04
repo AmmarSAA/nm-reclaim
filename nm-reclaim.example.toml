@@ -1,0 +1,28 @@
+# Copy to nm-reclaim.toml (picked up automatically from the current folder)
+# or pass with:  nm-reclaim --config path/to/file.toml
+# Command-line flags override anything set here.
+
+[nm-reclaim]
+roots = ["F:/Dev Projects"]
+
+# auto    = convert projects changed in the last `active_days`, delete node_modules in the rest
+# delete  = only delete node_modules everywhere
+# convert = convert every project to pnpm
+mode = "auto"
+active_days = 90
+
+# Ignore small node_modules folders (MB)
+min_size_mb = 50
+
+# Shared pnpm store. Keep it on the same drive as your projects so pnpm can hard-link.
+# Leave unset for the automatic choice (<drive>:\.pnpm-store on Windows).
+# store_dir = "F:/.pnpm-store"
+
+install = true            # run `pnpm install` after converting
+skip_dirty_git = true     # don't convert repos with uncommitted changes
+
+# Glob patterns matched against the project path (forward slashes)
+exclude = ["*/archive/*", "*/legacy-*"]
+# include = ["*/client-*"]
+
+log = "nm-reclaim-report.csv"   # .csv or .json

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nm-reclaim"
+version = "1.0.0"
+description = "Reclaim disk space from node_modules: delete it in stale projects, move active ones to pnpm's shared store."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["pnpm", "npm", "node_modules", "disk-space", "cleanup", "migration"]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Build Tools",
+    "Topic :: System :: Filesystems",
+]
+
+[project.scripts]
+nm-reclaim = "nm_reclaim.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
