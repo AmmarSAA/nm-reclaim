@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nm-reclaim"
-version = "1.0.0"
+version = "1.1.0"
 description = "Reclaim disk space from node_modules: delete it in stale projects, move active ones to pnpm's shared store."
 readme = "README.md"
 license = "MIT"

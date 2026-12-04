@@ -83,6 +83,46 @@ class CliTests(unittest.TestCase):
         self.run_cli("--config", str(cfg), "--mode", "convert", "--no-install")
         self.assertEqual(self.report()["a"]["action"], "convert")
 
+    def test_parse_selection(self):
+        from nm_reclaim.cli import parse_selection
+        self.assertEqual(parse_selection("1,3,5-6", 6), [0, 2, 4, 5])
+        self.assertEqual(parse_selection("all", 3), [0, 1, 2])
+        self.assertEqual(parse_selection("", 3), [])
+        self.assertEqual(parse_selection("2 9", 3), [1])       # out-of-range ignored
+        with self.assertRaises(ValueError):
+            parse_selection("x", 3)
+
+    def test_interactive_only_touches_picked(self):
+        from unittest import mock
+        make_project(self.root, "big", nm_bytes=4096)
+        small = make_project(self.root, "small", nm_bytes=1024)
+        with mock.patch("builtins.input", return_value="1"):   # list is sorted biggest first
+            self.run_cli("--mode", "delete", "--apply", "-y", "-i")
+        self.assertFalse((self.root / "big" / "node_modules").exists())
+        self.assertTrue((small / "node_modules").exists())
+
+    def test_parallel_jobs(self):
+        projects = [make_project(self.root, f"p{i}") for i in range(6)]
+        self.run_cli("--mode", "delete", "--apply", "-y", "--jobs", "4")
+        self.assertFalse(any((p / "node_modules").exists() for p in projects))
+        self.assertEqual(len(self.report()), 6)
+
+    def test_trash_option_uses_trash(self):
+        from unittest import mock
+        p = make_project(self.root, "a")
+        with mock.patch("nm_reclaim.cli.move_to_trash") as trash:
+            self.run_cli("--mode", "delete", "--apply", "-y", "--trash")
+        trash.assert_called_once()
+        self.assertTrue((p / "node_modules").exists())      # mocked: not actually moved
+        self.assertIn("trash", self.report()["a"]["status"])
+
+    def test_confirmation_no_cancels(self):
+        from unittest import mock
+        p = make_project(self.root, "a")
+        with mock.patch("builtins.input", return_value="n"):
+            self.assertEqual(self.run_cli("--mode", "delete", "--apply"), 1)
+        self.assertTrue((p / "node_modules").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

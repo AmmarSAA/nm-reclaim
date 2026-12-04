@@ -21,7 +21,9 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
@@ -60,6 +62,9 @@ class Config:
     apply: bool = False
     yes: bool = False
     quiet: bool = False
+    interactive: bool = False       # pick projects from a numbered list
+    trash: bool = False             # move node_modules to the Recycle Bin / Trash instead of deleting
+    jobs: int = 1                   # projects processed in parallel
 
 
 def load_config_file(path: Path | None) -> dict:
@@ -110,7 +115,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--apply", action="store_true", default=S, help="actually make changes (default: dry run)")
     p.add_argument("-y", "--yes", action="store_true", default=S, help="don't ask for confirmation with --apply")
     p.add_argument("-q", "--quiet", action="store_true", default=S, help="only print the summary")
-    p.add_argument("--version", action="version", version="%(prog)s 1.0.0")
+    p.add_argument("-i", "--interactive", action="store_true", default=S,
+                   help="choose which projects to process from a numbered list")
+    p.add_argument("--trash", action="store_true", default=S,
+                   help="move node_modules to the Recycle Bin/Trash instead of deleting "
+                        "(space is only freed once you empty it)")
+    p.add_argument("-j", "--jobs", type=int, default=S, help="process N projects in parallel (default 1)")
+    p.add_argument("--version", action="version", version="%(prog)s 1.1.0")
     return p
 
 
@@ -187,6 +198,50 @@ def remove_tree(p: Path) -> None:
         raise OSError("some files could not be removed (in use?)")
 
 
+def move_to_trash(p: Path) -> None:
+    """Send a folder to the Recycle Bin (Windows) or Trash (macOS/Linux)."""
+    try:
+        from send2trash import send2trash  # optional dependency, works everywhere
+        send2trash(str(p.resolve()))
+        return
+    except ImportError:
+        pass
+    if IS_WINDOWS:
+        script = ("Add-Type -AssemblyName Microsoft.VisualBasic; "
+                  "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory("
+                  "$env:NMR_TARGET, 'OnlyErrorDialogs', 'SendToRecycleBin')")
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                           env={**os.environ, "NMR_TARGET": str(p.resolve())},
+                           capture_output=True, text=True)
+        if r.returncode != 0 or p.exists():
+            raise OSError((r.stderr or "could not move to Recycle Bin").strip().splitlines()[-1])
+        return
+    tool = shutil.which("gio") or shutil.which("trash")
+    if tool is None:
+        raise OSError("no trash tool found; pip install send2trash")
+    cmd = [tool, "trash", str(p)] if tool.endswith("gio") else [tool, str(p)]
+    if subprocess.run(cmd, capture_output=True).returncode != 0 or p.exists():
+        raise OSError("could not move to Trash")
+
+
+def parse_selection(text: str, n: int) -> list[int]:
+    """'1,3,5-7' / 'all' / '' -> sorted 0-based indices within range."""
+    text = text.strip().lower()
+    if text in ("all", "a", "*"):
+        return list(range(n))
+    picked: set[int] = set()
+    for part in text.replace(" ", ",").split(","):
+        if not part:
+            continue
+        lo, _, hi = part.partition("-")
+        try:
+            a, b = int(lo), int(hi or lo)
+        except ValueError:
+            raise ValueError(f"not a number or range: {part!r}") from None
+        picked.update(i - 1 for i in range(min(a, b), max(a, b) + 1) if 1 <= i <= n)
+    return sorted(picked)
+
+
 def default_store_for(project: Path) -> str | None:
     if not IS_WINDOWS:
         return None
@@ -248,11 +303,11 @@ def process(cfg: Config, proj: Path, row: Row) -> int:
             row.status = "import failed, node_modules kept"
             return 0
     try:
-        remove_tree(nm)
+        move_to_trash(nm) if cfg.trash else remove_tree(nm)
     except OSError as e:
         row.status = f"delete failed: {e}"
         return 0
-    row.status = "node_modules deleted"
+    row.status = "node_modules moved to trash" if cfg.trash else "node_modules deleted"
     freed = int(row.node_modules_mb * 1024 * 1024)
     if converting and cfg.install:
         ok, row.note = run([cfg.pnpm, "install", *store_args], proj)
@@ -286,39 +341,71 @@ def main(argv: list[str] | None = None) -> int:
     if cfg.apply and cfg.mode != "delete" and shutil.which(cfg.pnpm) is None:
         sys.exit(f"'{cfg.pnpm}' was not found. Install pnpm (npm i -g pnpm) or use --mode delete.")
 
-    say(f"[{'APPLY' if cfg.apply else 'DRY RUN'}] mode={cfg.mode} active<={cfg.active_days}d roots={cfg.roots}")
-    rows: list[tuple[Path, Row]] = []
-    for proj in find_projects(cfg.roots, skip):
-        if cfg.include and not matches(proj, cfg.include):
-            continue
-        if cfg.exclude and matches(proj, cfg.exclude):
-            continue
+    if cfg.jobs < 1:
+        sys.exit("--jobs must be 1 or more")
+
+    say(f"[{'APPLY' if cfg.apply else 'DRY RUN'}] mode={cfg.mode} active<={cfg.active_days}d "
+        f"jobs={cfg.jobs} roots={cfg.roots}")
+    candidates = [p for p in find_projects(cfg.roots, skip)
+                  if not (cfg.include and not matches(p, cfg.include))
+                  and not (cfg.exclude and matches(p, cfg.exclude))]
+
+    def measure(proj: Path) -> tuple[Path, Row] | None:
         mb = dir_size(proj / "node_modules") / (1024 * 1024)
         if mb < cfg.min_size_mb:
-            continue
+            return None
         active = last_source_change(proj, skip) >= cutoff
-        rows.append((proj, Row(str(proj), round(mb, 1), "active" if active else "stale", plan_action(cfg, active))))
+        return proj, Row(str(proj), round(mb, 1), "active" if active else "stale", plan_action(cfg, active))
+
+    with ThreadPoolExecutor(max_workers=cfg.jobs) as pool:
+        rows = [r for r in pool.map(measure, candidates) if r]
 
     rows.sort(key=lambda t: t[1].node_modules_mb, reverse=True)
+    for i, (_, r) in enumerate(rows, 1):
+        say(f"  {i:>4}. {human(r.node_modules_mb):>9}  {r.age:<6}  {r.action:<16} {r.project}")
+
+    if cfg.interactive and rows:
+        while True:
+            ans = input("\nWhich projects? (e.g. 1,3,5-8, 'all', or Enter for none) ")
+            try:
+                keep = parse_selection(ans, len(rows))
+                break
+            except ValueError as e:
+                print(e)
+        rows = [rows[i] for i in keep]
+        if not rows:
+            print("Nothing selected. Nothing was changed.")
+            return 1
+
     total_mb = sum(r.node_modules_mb for _, r in rows)
-    for _, r in rows:
-        say(f"  {human(r.node_modules_mb):>9}  {r.age:<6}  {r.action:<16} {r.project}")
     n_conv = sum(r.action.startswith("convert") for _, r in rows)
     say(f"\n{len(rows)} projects, {human(total_mb)} in node_modules "
         f"({n_conv} to convert, {len(rows) - n_conv} to delete only).")
 
     if cfg.apply and rows:
         if not cfg.yes:
-            ans = input(f"Permanently delete {len(rows)} node_modules folders ({human(total_mb)})? [y/N] ")
+            verb = "Move to the Recycle Bin/Trash" if cfg.trash else "Permanently delete"
+            ans = input(f"{verb} {len(rows)} node_modules folders ({human(total_mb)})? [y/N] ")
             if ans.strip().lower() not in ("y", "yes"):
                 print("Cancelled. Nothing was changed.")
                 return 1
-        freed = 0
-        for i, (proj, r) in enumerate(rows, 1):
-            freed += process(cfg, proj, r)
-            say(f"  [{i}/{len(rows)}] {r.status}{' - ' + r.note if r.note and 'ok' not in r.status else ''}  {r.project}")
+        lock, done, freed = threading.Lock(), 0, 0
+
+        def work(item: tuple[Path, Row]) -> None:
+            nonlocal done, freed
+            proj, r = item
+            got = process(cfg, proj, r)
+            with lock:
+                done += 1
+                freed += got
+                note = f" - {r.note}" if r.note and "ok" not in r.status else ""
+                say(f"  [{done}/{len(rows)}] {r.status}{note}  {r.project}")
+
+        with ThreadPoolExecutor(max_workers=cfg.jobs) as pool:
+            list(pool.map(work, rows))
         failed = [r for _, r in rows if "fail" in r.status.lower()]
-        print(f"\nFreed about {human(freed / (1024 * 1024))}. {len(failed)} problem(s).")
+        where = " (empty the Recycle Bin/Trash to get the space back)" if cfg.trash else ""
+        print(f"\nFreed about {human(freed / (1024 * 1024))}{where}. {len(failed)} problem(s).")
     elif not cfg.apply:
         print("Dry run: nothing was changed. Add --apply to do it.")
 

@@ -1,0 +1,24 @@
+{
+  "name": "nm-reclaim",
+  "version": "1.1.0",
+  "description": "Reclaim disk space from node_modules: delete it in stale projects, move active ones to pnpm's shared store.",
+  "bin": {
+    "nm-reclaim": "bin/nm-reclaim.js"
+  },
+  "files": [
+    "bin/",
+    "src/nm_reclaim/*.py",
+    "README.md",
+    "LICENSE",
+    "nm-reclaim.example.toml"
+  ],
+  "engines": {
+    "node": ">=16"
+  },
+  "keywords": ["pnpm", "npm", "node_modules", "disk-space", "cleanup", "migration"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AmmarSAA/nm-reclaim.git"
+  },
+  "license": "MIT"
+}

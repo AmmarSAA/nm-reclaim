@@ -17,6 +17,8 @@ nothing unless you pass `--apply`.
 Needs Python 3.11+ and, for converting, [pnpm](https://pnpm.io/installation).
 
 ```bash
+npx github:AmmarSAA/nm-reclaim --help    # no install; Node runs the bundled Python CLI
+# or
 pipx install git+https://github.com/AmmarSAA/nm-reclaim
 # or, from a clone:
 pip install .
@@ -32,6 +34,9 @@ nm-reclaim ~/code --apply              # do it (asks for confirmation)
 nm-reclaim ~/code --mode delete --apply -y        # just wipe node_modules, no prompt
 nm-reclaim ~/code --active-days 30 --min-size 100 # tighter selection
 nm-reclaim ~/code --exclude "*/clients/*" --skip-dirty-git
+nm-reclaim ~/code -i --apply           # pick projects from a numbered list
+nm-reclaim ~/code --trash --apply      # Recycle Bin / Trash instead of permanent delete
+nm-reclaim ~/code --jobs 4 --apply     # 4 projects at a time
 ```
 
 Example dry run:
@@ -64,6 +69,9 @@ Each run writes a report (`.csv` by default, or `.json` with `--log report.json`
 | `--log FILE` | timestamped `.csv` | Report file (`.csv` or `.json`) |
 | `--apply` | off | Actually make changes |
 | `-y, --yes` | off | Skip the confirmation prompt |
+| `-i, --interactive` | off | Choose projects from the numbered list (`1,3,5-8`, `all`) |
+| `--trash` | off | Move `node_modules` to the Recycle Bin/Trash (space is freed when you empty it) |
+| `-j, --jobs N` | `1` | Scan and process N projects in parallel |
 | `-c, --config FILE` | `./nm-reclaim.toml` | Config file; flags override it |
 
 All options can live in a config file. See [`nm-reclaim.example.toml`](nm-reclaim.example.toml).
@@ -74,8 +82,10 @@ All options can live in a config file. See [`nm-reclaim.example.toml`](nm-reclai
   teammates or CI still on npm keep working.
 - pnpm is stricter than npm: a project that imports a package it never listed in
   `package.json` can fail after converting. Add the missing dependency and reinstall.
-- Deleted `node_modules` skip the recycle bin. They're always reinstallable, but run a dry
-  run first and read the list.
+- Deleted `node_modules` skip the recycle bin unless you pass `--trash`. They're always
+  reinstallable, but run a dry run first and read the list. `--trash` uses
+  [send2trash](https://pypi.org/project/send2trash/) if installed, otherwise the Windows Recycle
+  Bin or `gio trash` / `trash` on Linux.
 - Windows long paths (deep `node_modules` trees) are handled.
 
 ## License
